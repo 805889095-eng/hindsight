@@ -30,8 +30,32 @@ def tokenize_query(query_text: str) -> list[str]:
 
     Strips punctuation, lowercases, and splits on whitespace.
     Returns an empty list when the query contains no word characters.
+
+    CJK (Chinese/Japanese/Korean) has no word delimiters, so a whole sentence
+    tokenizes to a single token that can never match the per-word indexed text.
+    We first insert a space between every CJK character, which makes the native
+    PG parser split them the same way the write path does (see
+    ``pg_search_vector_expr``). Without this the keyword arm returns nothing for
+    any Chinese memory.
     """
-    return re.sub(r"[^\w\s]", " ", query_text.lower()).split()
+    return re.sub(r"[^\w\s]", " ", cjk_spaced(query_text).lower()).split()
+
+
+_CJK_CHAR = re.compile(r"([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])")
+
+
+def cjk_spaced(text: str) -> str:
+    """Insert a space after every CJK character so PG's parser emits separate lexemes.
+
+    Postgres' ``simple``/``english`` parsers only break on non-word characters;
+    consecutive Chinese characters stay one token, so ``'鉴黄师'`` would be
+    indexed as the single lexeme ``'鉴黄师'`` and never match a query for
+    ``'黄'``-containing text. Verified locally: ``to_tsvector('english',
+    regexp_replace('老大的职业是鉴黄师','([一-鿿])','\\1 ','g'))`` yields
+    ``'业':5 '大':2 '师':9 '是':6 '的':3 '老':1 '职':4 '鉴':7 '黄':8``.
+    """
+    return _CJK_CHAR.sub(r"\1 ", text)
+
 
 
 @dataclass
